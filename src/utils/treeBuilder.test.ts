@@ -227,6 +227,75 @@ describe("buildHourglass", () => {
     expect(siblings[0].info.handle).toBe(handles.sister);
     expect(siblings[1].info.handle).toBe(handles.brother);
   });
+
+  it("half-siblings from a parent's other family are included, grouped after full siblings", () => {
+    // Father has two families:
+    //   fam_parents: Father + Mother  -> Brother, Remo (selected), Sister
+    //   fam_half:    Father + Stepmom -> HalfBro
+    // Expect Remo's siblings = full siblings first, then the half-sibling.
+    const { data, handles } = makeMockData();
+
+    const stepmom = "h_stepmom";
+    const halfBro = "h_halfbro";
+
+    data.persons.set(stepmom, {
+      _class: "Person",
+      handle: stepmom,
+      gramps_id: stepmom,
+      private: false,
+      gender: 0,
+      primary_name: {
+        first_name: "Stepmom",
+        surname_list: [{ surname: "Test", prefix: "", primary: true }],
+        suffix: "",
+        title: "",
+      },
+      event_ref_list: [],
+      family_list: ["fam_half"],
+      parent_family_list: [],
+    });
+    data.persons.set(halfBro, {
+      _class: "Person",
+      handle: halfBro,
+      gramps_id: halfBro,
+      private: false,
+      gender: 1,
+      primary_name: {
+        first_name: "HalfBro",
+        surname_list: [{ surname: "Test", prefix: "", primary: true }],
+        suffix: "",
+        title: "",
+      },
+      event_ref_list: [],
+      family_list: [],
+      parent_family_list: ["fam_half"],
+    });
+    data.families.set("fam_half", {
+      _class: "Family",
+      handle: "fam_half",
+      gramps_id: "fam_half",
+      father_handle: handles.father,
+      mother_handle: stepmom,
+      child_ref_list: [{ ref: halfBro }],
+      event_ref_list: [],
+    });
+    // Father now belongs to both families
+    data.persons.get(handles.father)!.family_list = ["fam_parents", "fam_half"];
+
+    const result = buildHourglass(handles.remo, data, 4);
+    const siblingHandles = result.ancestors.siblings.map((s) => s.info.handle);
+
+    // All three siblings present, half-sibling included
+    expect(siblingHandles).toContain(handles.brother);
+    expect(siblingHandles).toContain(handles.sister);
+    expect(siblingHandles).toContain(halfBro);
+
+    // Full siblings come before the half-sibling (grouped by family)
+    expect(siblingHandles.indexOf(halfBro)).toBe(siblingHandles.length - 1);
+    expect(siblingHandles.indexOf(handles.brother)).toBeLessThan(
+      siblingHandles.indexOf(halfBro)
+    );
+  });
 });
 
 describe("layoutHourglass — sibling placement by gender", () => {

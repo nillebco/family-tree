@@ -1,4 +1,4 @@
-import type { GrampsData, GrampsPerson } from "../types/gramps";
+import type { GrampsData, GrampsFamily, GrampsPerson } from "../types/gramps";
 import { EVENT_BIRTH, EVENT_DEATH } from "../types/gramps";
 
 export function getPersonName(person: GrampsPerson): string {
@@ -158,6 +158,64 @@ function buildSiblingNode(
   return { info, families };
 }
 
+/** Sort sibling nodes by birth year, oldest first (mutates and returns). */
+function sortByBirth(nodes: SiblingNode[], data: GrampsData): SiblingNode[] {
+  return nodes.sort((a, b) => {
+    const pa = data.persons.get(a.info.handle);
+    const pb = data.persons.get(b.info.handle);
+    const ba = pa ? getEventByType(pa, data, EVENT_BIRTH) : null;
+    const bb = pb ? getEventByType(pb, data, EVENT_BIRTH) : null;
+    return (ba?.year ?? Infinity) - (bb?.year ?? Infinity);
+  });
+}
+
+/**
+ * Collect all siblings of `handle`, including half-siblings, grouped by family.
+ *
+ * Full siblings (the other children of `parentFamily`) come first, so they sit
+ * closest to the direct line. Then half-siblings from the father's other
+ * families, then the mother's other families. Each family's children are kept
+ * contiguous and sorted by birth, so the row reads as distinct family groups
+ * rather than one undifferentiated list.
+ */
+function collectSiblings(
+  handle: string,
+  parentFamily: GrampsFamily,
+  data: GrampsData,
+  selectedHandle: string
+): SiblingNode[] {
+  const seen = new Set<string>([handle]);
+
+  // Family order: the direct-line parent family first, then every other
+  // family either parent belongs to (father's, then mother's).
+  const familyOrder: string[] = [parentFamily.handle];
+  for (const parentHandle of [
+    parentFamily.father_handle,
+    parentFamily.mother_handle,
+  ]) {
+    if (!parentHandle) continue;
+    const parent = data.persons.get(parentHandle);
+    if (!parent) continue;
+    for (const famHandle of parent.family_list) {
+      if (!familyOrder.includes(famHandle)) familyOrder.push(famHandle);
+    }
+  }
+
+  const siblings: SiblingNode[] = [];
+  for (const famHandle of familyOrder) {
+    const family = data.families.get(famHandle);
+    if (!family) continue;
+    const group: SiblingNode[] = [];
+    for (const childRef of family.child_ref_list) {
+      if (seen.has(childRef.ref) || !data.persons.get(childRef.ref)) continue;
+      seen.add(childRef.ref);
+      group.push(buildSiblingNode(childRef.ref, data, selectedHandle));
+    }
+    siblings.push(...sortByBirth(group, data));
+  }
+  return siblings;
+}
+
 /**
  * Build ancestor tree upward from a person.
  * Each node is one person; father and mother are separate branches.
@@ -195,20 +253,9 @@ function buildAncestorTree(
   const parentFamily = data.families.get(person.parent_family_list[0]);
   if (!parentFamily) return { info, siblings: [] };
 
-  // Collect siblings: other children of the same parent family, sorted by birth date
-  const siblings: SiblingNode[] = [];
-  for (const childRef of parentFamily.child_ref_list) {
-    if (childRef.ref !== handle && data.persons.get(childRef.ref)) {
-      siblings.push(buildSiblingNode(childRef.ref, data, selectedHandle));
-    }
-  }
-  siblings.sort((a, b) => {
-    const pa = data.persons.get(a.info.handle);
-    const pb = data.persons.get(b.info.handle);
-    const ba = pa ? getEventByType(pa, data, EVENT_BIRTH) : null;
-    const bb = pb ? getEventByType(pb, data, EVENT_BIRTH) : null;
-    return (ba?.year ?? Infinity) - (bb?.year ?? Infinity);
-  });
+  // Collect siblings across all of both parents' families (full siblings
+  // first, then half-siblings), each family group sorted by birth date.
+  const siblings = collectSiblings(handle, parentFamily, data, selectedHandle);
 
   let father: AncestorNode | undefined;
   let mother: AncestorNode | undefined;
